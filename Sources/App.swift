@@ -149,12 +149,17 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
 
     // MARK: 웹 → 앱
     func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let m = message.body as? [String: Any], let t = m["t"] as? String else { return }
+        guard let m = message.body as? [String: Any] else { return }
+        handle(m)
+    }
+    func handle(_ m: [String: Any]) {
+        guard let t = m["t"] as? String else { return }
         switch t {
         case "ready":
             ready = true
             let p = pending; pending = []; p.forEach(openIncoming)
             if let path = UserDefaults.standard.string(forKey: "jeilTest") { openIncoming(URL(fileURLWithPath: path)) }
+            if let list = UserDefaults.standard.string(forKey: "jeilDemo") { runDemo(list.split(separator: "|").map(String.init)) }
             if !UserDefaults.standard.bool(forKey: "jeilNoAds") { startAds() }
         case "next":
             sending = false; pump()
@@ -205,6 +210,23 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
         urls.forEach(openIncoming)
     }
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { exportURL = nil }
+
+    // MARK: 데모(심사용 화면 녹화: 실행 인자 -jeilDemo "파일1|파일2|...")
+    func runDemo(_ paths: [String]) {
+        var t = 4.0
+        for p in paths {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.openIncoming(URL(fileURLWithPath: p)) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 5) {
+                self.web.evaluateJavaScript("(()=>{const e=[...document.querySelectorAll('*')].find(x=>x.scrollHeight>x.clientHeight+200&&getComputedStyle(x).overflowY!='visible');if(e)e.scrollBy({top:420,behavior:'smooth'})})()")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 9) {
+                self.web.evaluateJavaScript("document.querySelector('[data-action=\"home\"]')?.click()")
+            }
+            t += 11.5
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.handle(["t": "open"]) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + t + 5) { self.presentedViewController?.dismiss(animated: true) }
+    }
 
     // MARK: 광고 (제일영상비전 광고 서버, 시작 + 30분마다)
     func startAds() {
