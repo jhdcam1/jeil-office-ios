@@ -1,0 +1,54 @@
+name: iOS build + screenshots
+on:
+  workflow_dispatch:
+    inputs:
+      langs: { description: "languages", default: "ko en ja zh-CN zh-TW es fr de pt ru it vi th id ar hi tr" }
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: X=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
+      - name: Project
+        run: brew install xcodegen && xcodegen generate
+      - name: Build (simulator)
+        run: |
+          xcodebuild -project JeilOffice.xcodeproj -scheme JeilOffice -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || (grep -E "error:" build.log | sort -u | head -60; exit 1)
+          ls dd/Build/Products/Debug-iphonesimulator/
+      - name: Screenshots
+        env: { LANGS: "${{ github.event.inputs.langs }}" }
+        run: |
+          xcrun simctl list devicetypes | grep -i "iphone 1[6-9] pro max\|iphone 1[6-9] plus" | head
+          DT=$(xcrun simctl list devicetypes | grep -i "iPhone 16 Pro Max" | head -1 | sed -E 's/.*\((com[^)]*)\).*/\1/')
+          [ -z "$DT" ] && DT=$(xcrun simctl list devicetypes | grep -i "Pro Max" | tail -1 | sed -E 's/.*\((com[^)]*)\).*/\1/')
+          RT=$(xcrun simctl list runtimes | grep iOS | tail -1 | sed -E 's/.* - (com[^ ]*).*/\1/')
+          UDID=$(xcrun simctl create shot "$DT" "$RT"); echo "dev $DT $RT $UDID"
+          xcrun simctl boot $UDID; sleep 25
+          xcrun simctl status_bar $UDID override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          APP=dd/Build/Products/Debug-iphonesimulator/JeilOffice.app
+          mkdir -p shots
+          for L in $LANGS; do
+            case $L in zh-CN) AL=zh-Hans;; zh-TW) AL=zh-Hant;; pt) AL=pt-BR;; *) AL=$L;; esac
+            xcrun simctl uninstall $UDID kr.jmv.office || true
+            xcrun simctl install $UDID $APP
+            n=0
+            for EXT in pdf pptx xlsx docx; do
+              F=$(ls testdocs/$L/*.$EXT | head -1)
+              xcrun simctl launch --terminate-running-process $UDID kr.jmv.office -AppleLanguages "($AL)" -jeilNoAds YES -jeilTest "$PWD/$F" >/dev/null
+              sleep 14
+              xcrun simctl io $UDID screenshot shots/$L-$EXT.png
+            done
+            xcrun simctl launch --terminate-running-process $UDID kr.jmv.office -AppleLanguages "($AL)" -jeilNoAds YES >/dev/null
+            sleep 10
+            xcrun simctl io $UDID screenshot shots/$L-home.png
+          done
+          ls shots | wc -l
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: "shots/*.png" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: build-log, path: "*.log" }

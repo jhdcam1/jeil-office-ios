@@ -1,0 +1,6 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#183e35"><title>JEIL 오피스</title><meta name="description" content="기기 안에서 문서를 열고 편집하는 JEIL 오피스">
+<script src="./i18n.js"></script><script src="./theme-boot.js"></script>
+<link rel="manifest" href="./manifest.webmanifest"><link rel="icon" href="./icon.svg"><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./ui.css"></head>
+<body><div id="app"></div><input id="fileInput" type="file" multiple hidden accept=".hwp,.hwpx,.docx,.xlsx,.xls,.csv,.tsv,.pptx,.pdf,.txt,.md,.html,.htm,.json"><input id="imageInput" type="file" hidden accept="image/png,image/jpeg,image/webp"><div id="toast" role="status" aria-live="polite"></div><dialog id="modal"></dialog><script src="./web-bridge.js"></script><script src="./native-prompt.js"></script><script type="module" src="./app.js"></script></body></html>

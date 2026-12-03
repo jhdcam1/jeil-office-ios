@@ -1,0 +1,289 @@
+import UIKit
+import WebKit
+import UniformTypeIdentifiers
+
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let c = UISceneConfiguration(name: "Default", sessionRole: session.role)
+        c.delegateClass = SceneDelegate.self
+        return c
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    let web = WebController()
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let ws = scene as? UIWindowScene else { return }
+        let w = UIWindow(windowScene: ws)
+        w.rootViewController = web
+        w.makeKeyAndVisible()
+        window = w
+        for c in options.urlContexts { web.openIncoming(c.url) }
+    }
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for c in URLContexts { web.openIncoming(c.url) }
+    }
+}
+
+// 앱 안 파일(www)을 jeil://localhost/ 주소로 내어 줍니다. (ES 모듈·워커·IndexedDB 가 정상 동작)
+final class LocalScheme: NSObject, WKURLSchemeHandler {
+    let root = Bundle.main.resourceURL!.appendingPathComponent("www", isDirectory: true).standardizedFileURL
+    static let types: [String: String] = [
+        "html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "mjs": "text/javascript; charset=utf-8",
+        "css": "text/css; charset=utf-8", "json": "application/json", "webmanifest": "application/manifest+json",
+        "wasm": "application/wasm", "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+        "ttf": "font/ttf", "otf": "font/otf", "woff2": "font/woff2", "txt": "text/plain; charset=utf-8", "md": "text/plain; charset=utf-8"]
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url else { return }
+        var path = url.path
+        if path.isEmpty || path == "/" { path = "/index.html" }
+        let file = root.appendingPathComponent(String(path.dropFirst())).standardizedFileURL
+        guard file.path.hasPrefix(root.path), let data = try? Data(contentsOf: file) else {
+            task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: [:])!)
+            task.didFinish(); return
+        }
+        let type = LocalScheme.types[file.pathExtension.lowercased()] ?? "application/octet-stream"
+        task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": type, "Content-Length": String(data.count), "Cache-Control": "no-cache"])!)
+        task.didReceive(data)
+        task.didFinish()
+    }
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+}
+
+final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate {
+    var web: WKWebView!
+    var ready = false
+    var pending: [URL] = []          // 앱이 준비되기 전에 들어온 파일
+    var queue: [(String, String, Data)] = []  // 보낼 파일(이름, 형식, 내용)
+    var sending = false
+    var exportURL: URL?
+    var lastAd = Date()
+    var adTimer: Timer?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let cfg = WKWebViewConfiguration()
+        cfg.setURLSchemeHandler(LocalScheme(), forURLScheme: "jeil")
+        cfg.allowsInlineMediaPlayback = true
+        cfg.websiteDataStore = .default()
+        let uc = cfg.userContentController
+        uc.add(self, name: "jeil")
+        uc.addScriptMessageHandler(self, contentWorld: .page, name: "jeilAsync")
+        let shim = """
+        (function(){
+          const post = m => window.webkit.messageHandlers.jeil.postMessage(m);
+          const ask = m => window.webkit.messageHandlers.jeilAsync.postMessage(m);
+          window.JeilNative = {
+            ready(){ post({t:'ready'}); },
+            saveFile(name, type, b64){ post({t:'save', name, type, b64}); },
+            shareFile(name, type, b64){ post({t:'share', name, type, b64}); },
+            printDocument(name){ post({t:'print', name: String(name||'')}); },
+            openFiles(){ post({t:'open'}); },
+            setLang(code){ post({t:'lang', code: String(code||'')}); },
+            nextFile(){ post({t:'next'}); },
+            closeApp(){}
+          };
+          const shows = [];
+          window.JeilAds = {
+            state: () => Promise.resolve({free: true}),
+            fetch: p => ask({t:'adFetch', placement: String(p||'periodic')}).catch(() => ({enabled:false})),
+            open: url => { post({t:'openUrl', url: String(url||'')}); return Promise.resolve(true); },
+            exitDone(){},
+            onShow(fn){ shows.push(fn); }
+          };
+          window.__jeilAdShow = p => shows.forEach(f => { try { f(p); } catch(e) {} });
+        })();
+        """
+        uc.addUserScript(WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        web = WKWebView(frame: .zero, configuration: cfg)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.allowsBackForwardNavigationGestures = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.translatesAutoresizingMaskIntoConstraints = false
+        web.isOpaque = false
+        web.backgroundColor = .systemBackground
+        view.addSubview(web)
+        NSLayoutConstraint.activate([
+            web.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            web.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)])
+        web.load(URLRequest(url: URL(string: "jeil://localhost/index.html")!))
+    }
+
+    // MARK: 파일 받기
+    func openIncoming(_ url: URL) {
+        if !ready || web == nil { pending.append(url); return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return }
+        let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        queue.append((url.lastPathComponent, type, data))
+        pump()
+    }
+    func pump() {
+        guard ready, !sending, !queue.isEmpty else { return }
+        sending = true
+        let (name, type, data) = queue.removeFirst()
+        let b64 = data.base64EncodedString()
+        var js = "window.jeilStartFile();"
+        let step = 512 * 1024
+        var i = b64.startIndex
+        while i < b64.endIndex {
+            let j = b64.index(i, offsetBy: step, limitedBy: b64.endIndex) ?? b64.endIndex
+            js += "window.jeilAppendFile('\(b64[i..<j])');"
+            i = j
+        }
+        js += "window.jeilFinishFile(\(jsString(name)), \(jsString(type)));"
+        web.evaluateJavaScript(js) { _, err in if err != nil { self.sending = false; self.pump() } }
+    }
+    func jsString(_ s: String) -> String {
+        let d = try! JSONSerialization.data(withJSONObject: [s]); let a = String(data: d, encoding: .utf8)!
+        return String(a.dropFirst().dropLast())
+    }
+
+    // MARK: 웹 → 앱
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let m = message.body as? [String: Any], let t = m["t"] as? String else { return }
+        switch t {
+        case "ready":
+            ready = true
+            let p = pending; pending = []; p.forEach(openIncoming)
+            if let path = UserDefaults.standard.string(forKey: "jeilTest") { openIncoming(URL(fileURLWithPath: path)) }
+            if !UserDefaults.standard.bool(forKey: "jeilNoAds") { startAds() }
+        case "next":
+            sending = false; pump()
+        case "open":
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+            picker.allowsMultipleSelection = true
+            picker.delegate = self
+            present(picker, animated: true)
+        case "save", "share":
+            guard let name = m["name"] as? String, let b64 = m["b64"] as? String, let data = Data(base64Encoded: b64) else { return }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let safe = name.replacingOccurrences(of: "/", with: "_")
+            let file = dir.appendingPathComponent(safe.isEmpty ? "document" : safe)
+            do { try data.write(to: file) } catch { return }
+            if t == "save" {
+                exportURL = file
+                let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+                picker.delegate = self
+                present(picker, animated: true)
+            } else {
+                let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+                share.popoverPresentationController?.sourceView = view
+                share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+                present(share, animated: true)
+            }
+        case "print":
+            let pc = UIPrintInteractionController.shared
+            let info = UIPrintInfo(dictionary: nil)
+            info.outputType = .general
+            info.jobName = (m["name"] as? String) ?? "JEIL Office"
+            pc.printInfo = info
+            pc.printFormatter = web.viewPrintFormatter()
+            pc.present(animated: true)
+        case "openUrl":
+            if let s = m["url"] as? String, let u = URL(string: s), u.scheme == "https" { UIApplication.shared.open(u) }
+        default: break
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if controller.documentPickerMode == .exportToService || exportURL != nil && urls.first?.lastPathComponent == exportURL?.lastPathComponent {
+            let name = urls.first?.lastPathComponent ?? ""
+            exportURL = nil
+            web.evaluateJavaScript("window.jeilNativeSaved && window.jeilNativeSaved(\(jsString("✓ " + name)))")
+            return
+        }
+        urls.forEach(openIncoming)
+    }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { exportURL = nil }
+
+    // MARK: 광고 (제일영상비전 광고 서버, 시작 + 30분마다)
+    func startAds() {
+        guard adTimer == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.showAd("start") }
+        adTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
+            guard UIApplication.shared.applicationState == .active, Date().timeIntervalSince(self.lastAd) >= 30 * 60 else { return }
+            self.showAd("periodic")
+        }
+    }
+    func showAd(_ p: String) {
+        lastAd = Date()
+        web.evaluateJavaScript("window.__jeilAdShow && window.__jeilAdShow('\(p)')")
+    }
+    func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let m = message.body as? [String: Any], (m["t"] as? String) == "adFetch" else { replyHandler(["enabled": false], nil); return }
+        let placement = (m["placement"] as? String) ?? "periodic"
+        lastAd = Date()
+        Ads.fetch(placement: placement) { r in DispatchQueue.main.async { replyHandler(r, nil) } }
+    }
+
+    // MARK: 주소 이동
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let u = action.request.url else { decisionHandler(.cancel); return }
+        if u.scheme == "jeil" || u.scheme == "about" || u.scheme == "blob" || u.scheme == "data" { decisionHandler(.allow); return }
+        if u.scheme == "https" || u.scheme == "http" || u.scheme == "mailto" || u.scheme == "tel" { UIApplication.shared.open(u) }
+        decisionHandler(.cancel)
+    }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let u = action.request.url, u.scheme == "https" || u.scheme == "http" { UIApplication.shared.open(u) }
+        return nil
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { ready = false; webView.reload() }
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+        present(a, animated: true)
+    }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in completionHandler(false) })
+        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+        present(a, animated: true)
+    }
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let a = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        a.addTextField { $0.text = defaultText }
+        a.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in completionHandler(nil) })
+        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(a.textFields?.first?.text) })
+        present(a, animated: true)
+    }
+}
+
+// 광고 목록: https://ads.jmv1.app/api/ads — 무작위 1개(바로 앞 광고 제외). 못 받으면 내장 광고.
+enum Ads {
+    static var last = ""
+    static func house() -> [String: Any] {
+        let img = Bundle.main.url(forResource: "house_ad", withExtension: "jpg").flatMap { try? Data(contentsOf: $0) }
+        return ["enabled": true, "ad": ["id": "house", "alt": "제일영상비전 — 스포츠·행사 중계 / 유튜브 생중계", "link": "https://www.jmv.kr/", "wait": 5,
+                "image": "data:image/jpeg;base64," + (img?.base64EncodedString() ?? "")]]
+    }
+    static func fetch(placement: String, done: @escaping ([String: Any]) -> Void) {
+        var req = URLRequest(url: URL(string: "https://ads.jmv1.app/api/ads?app=office&placement=\(placement)&platform=ios")!)
+        req.timeoutInterval = 12
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let data, let feed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { done(house()); return }
+            if (feed["enabled"] as? Bool) == false { done(["enabled": false]); return }
+            var ads = (feed["ads"] as? [[String: Any]] ?? []).filter { (($0["image"] as? String) ?? "").hasPrefix("https://ads.jmv1.app/") }
+            if ads.count > 1 { ads.removeAll { ($0["id"] as? CustomStringConvertible)?.description == last } }
+            guard let pick = ads.randomElement(), let s = pick["image"] as? String, let iu = URL(string: s) else { done(house()); return }
+            last = (pick["id"] as? CustomStringConvertible)?.description ?? ""
+            URLSession.shared.dataTask(with: iu) { img, resp, _ in
+                guard let img, img.count > 100 else { done(house()); return }
+                let mime = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "image/jpeg"
+                let target = (pick["target"] as? String) ?? ""
+                let secs = (pick["seconds"] as? NSNumber)?.intValue ?? 5
+                done(["enabled": true, "ad": ["id": last, "alt": (pick["alt"] as? String) ?? "", "link": target.hasPrefix("https://") ? target : "",
+                      "wait": max(0, min(30, secs)), "image": "data:\(mime);base64," + img.base64EncodedString()]])
+            }.resume()
+        }.resume()
+    }
+}

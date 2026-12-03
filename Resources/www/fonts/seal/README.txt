@@ -1,0 +1,5 @@
+도장 만들기 글꼴 (도장꾹과 같은 글꼴, 한글·한자 범위만 남긴 축소본)
+- solmoe.ttf  : 솔뫼 김대건체 (당진시 무료 글꼴)
+- arirang.ttf : 정선아리랑체 (정선군·윤디자인 무료 글꼴)
+- nanum.ttf   : 나눔명조 ExtraBold (SIL Open Font License 1.1, NHN)
+- a1.ttf      : MaokenZhuyuanTi (SIL Open Font License 1.1) — 한자(印 등)

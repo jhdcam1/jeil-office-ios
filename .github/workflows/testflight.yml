@@ -1,0 +1,74 @@
+name: TestFlight
+on:
+  workflow_dispatch:
+jobs:
+  upload:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: X=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
+      - name: Project
+        run: brew install xcodegen && xcodegen generate
+      - name: Signing (manual)
+        env:
+          DIST_P12: ${{ secrets.DIST_P12 }}
+          DIST_P12_PASS: ${{ secrets.DIST_P12_PASS }}
+          APPSTORE_PROFILE: ${{ secrets.APPSTORE_PROFILE }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          KC=$RUNNER_TEMP/sign.keychain-db; KP=$(openssl rand -hex 16)
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          printf '%s' "$DIST_P12" | LC_ALL=C tr -cd 'A-Za-z0-9+/=' | base64 --decode > $RUNNER_TEMP/dist.p12
+          PASS=$(printf '%s' "$DIST_P12_PASS" | LC_ALL=C tr -cd 'A-Za-z0-9')
+          security import $RUNNER_TEMP/dist.p12 -P "$PASS" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KP" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC"
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          printf '%s' "$APPSTORE_PROFILE" | LC_ALL=C tr -cd 'A-Za-z0-9+/=' | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/app.mobileprovision
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
+          rm -f $RUNNER_TEMP/dist.p12
+      - name: Archive
+        run: |
+          xcodebuild -project JeilOffice.xcodeproj -scheme JeilOffice -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/App.xcarchive \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            archive > archive.log 2>&1 || (grep -E "error:" archive.log | sort -u | head -60; exit 1)
+          tail -5 archive.log
+      - name: IPA
+        run: |
+          cat > export.plist <<'P'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>method</key><string>app-store-connect</string>
+          <key>destination</key><string>export</string>
+          <key>teamID</key><string>THS3D2M27Z</string>
+          <key>signingStyle</key><string>manual</string>
+          <key>signingCertificate</key><string>Apple Distribution</string>
+          <key>provisioningProfiles</key><dict><key>kr.jmv.office</key><string>JeilOffice AppStore</string></dict>
+          <key>manageAppVersionAndBuildNumber</key><false/>
+          <key>uploadSymbols</key><true/>
+          </dict></plist>
+          P
+          xcodebuild -exportArchive -archivePath build/App.xcarchive -exportOptionsPlist export.plist -exportPath build/export \
+            > export.log 2>&1 || (tail -60 export.log; exit 1)
+          ls -la build/export
+      - name: Upload to App Store Connect
+        run: |
+          IPA=$(ls build/export/*.ipa | head -1)
+          xcrun altool --upload-app -f "$IPA" -t ios --apiKey "${{ secrets.ASC_KEY_ID }}" --apiIssuer "${{ secrets.ASC_ISSUER_ID }}" > upload.log 2>&1 || (tail -40 upload.log; exit 1)
+          tail -20 upload.log
+      - name: Clean keys
+        if: always()
+        run: |
+          rm -rf ~/.appstoreconnect ~/Library/MobileDevice/Provisioning\ Profiles/app.mobileprovision
+          security delete-keychain $RUNNER_TEMP/sign.keychain-db 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: testflight-log, path: "*.log" }

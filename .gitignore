@@ -1,0 +1,4 @@
+*.xcodeproj
+dd/
+build/
+shots/

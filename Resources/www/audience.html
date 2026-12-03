@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JEIL 오피스 - 청중 화면</title>
+<script src="./i18n.js"></script>
+<link rel="icon" href="./icon.svg">
+<link rel="stylesheet" href="./ui.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: grid; place-items: center; container-type: size; cursor: none; font-family: 'Malgun Gothic', sans-serif; }
+  #stage { width: min(100cqw, calc(100cqh * var(--ar, 1.7778))); }
+  #stage .thumb-canvas { border-radius: 0; box-shadow: none; }
+  #cover { position: fixed; inset: 0; display: none; }
+  body.black #cover { display: block; background: #000; }
+  body.white #cover { display: block; background: #fff; }
+  #wait { color: #9aa; font-size: 18px; text-align: center; line-height: 1.8; cursor: default; }
+  #fs { position: fixed; right: 14px; bottom: 12px; color: #fff8; background: #fff1; border: 1px solid #fff2; border-radius: 6px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
+  :fullscreen #fs { display: none; }
+</style>
+</head>
+<body>
+<div id="wait">발표자 보기를 기다리는 중입니다.<br><small>JEIL 오피스에서 발표자 보기를 시작하면 여기에 슬라이드가 나옵니다.</small></div>
+<div id="stage" class="aud-stage" hidden></div>
+<div id="cover"></div>
+<button id="fs" type="button">전체 화면 (F / 두 번 클릭)</button>
+<script type="module" src="./audience.js"></script>
+</body>
+</html>

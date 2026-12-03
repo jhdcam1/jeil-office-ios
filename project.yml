@@ -1,0 +1,73 @@
+name: JeilOffice
+options:
+  bundleIdPrefix: kr.jmv
+  deploymentTarget: { iOS: "16.0" }
+  developmentLanguage: ko
+targets:
+  JeilOffice:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources/www
+        type: folder
+        buildPhase: resources
+      - path: Resources/Assets.xcassets
+      - path: Resources/house_ad.jpg
+      - path: Resources/PrivacyInfo.xcprivacy
+      - path: Resources/Localized
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: kr.jmv.office
+        PRODUCT_NAME: JeilOffice
+        MARKETING_VERSION: 1.4.4
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: THS3D2M27Z
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "JeilOffice AppStore"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        CFBundleName: $(PRODUCT_NAME)
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleInfoDictionaryVersion: "6.0"
+        CFBundleDisplayName: JEIL 오피스
+        CFBundleDevelopmentRegion: ko
+        CFBundleAllowMixedLocalizations: true
+        CFBundleLocalizations: [ko, en, ja, zh-Hans, zh-Hant, es, fr, de, pt-BR, ru, it, vi, th, id, ar, hi, tr]
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: { UIColorName: "" }
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        ITSAppUsesNonExemptEncryption: false
+        LSSupportsOpeningDocumentsInPlace: false
+        UISupportsDocumentBrowser: false
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: kr.co.hancom.hwp
+            UTTypeDescription: Hangul Document
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification: { public.filename-extension: [hwp], public.mime-type: [application/x-hwp, application/haansofthwp] }
+          - UTTypeIdentifier: kr.co.hancom.hwpx
+            UTTypeDescription: Hangul OWPML Document
+            UTTypeConformsTo: [public.data, public.content, public.zip-archive]
+            UTTypeTagSpecification: { public.filename-extension: [hwpx], public.mime-type: [application/hwp+zip] }
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Documents
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [kr.co.hancom.hwp, kr.co.hancom.hwpx, org.openxmlformats.wordprocessingml.document, org.openxmlformats.spreadsheetml.sheet, com.microsoft.excel.xls, org.openxmlformats.presentationml.presentation, com.adobe.pdf, public.comma-separated-values-text, public.tab-separated-values-text, public.plain-text, net.daringfireball.markdown]
+schemes:
+  JeilOffice:
+    build: { targets: { JeilOffice: all } }
