@@ -19,11 +19,11 @@ jobs:
           UDID=$(xcrun simctl create p "$DT" "$RT"); xcrun simctl boot $UDID; sleep 25
           xcrun simctl install $UDID dd/Build/Products/Debug-iphonesimulator/JeilOffice.app
           mkdir -p out
-          xcrun simctl spawn $UDID log stream --level debug --predicate 'eventMessage CONTAINS[c] "JeilAds" OR eventMessage CONTAINS[c] "Google Mobile Ads" OR eventMessage CONTAINS[c] "GADMobileAds"' > out/ads.log 2>&1 & LOG=$!
-          xcrun simctl launch $UDID kr.jmv.office -AppleLanguages "(ko)" >/dev/null
-          for S in 8 20 40; do sleep $([ $S = 8 ] && echo 8 || echo $((S==20?12:20))); xcrun simctl io $UDID screenshot out/ads_$S.png; done
-          kill $LOG || true
-          ls -la out; cat out/*.json
+          xcrun simctl launch $UDID kr.jmv.office -AppleLanguages "(ko)" -jeilProbe "$PWD/out/ads.json" >/dev/null
+          sleep 15; xcrun simctl io $UDID screenshot out/ads_15.png
+          sleep 20; xcrun simctl io $UDID screenshot out/ads_35.png
+          sleep 15
+          ls -la out; cat out/*.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: probe, path: "out/*" }

@@ -159,9 +159,10 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
             if let path = UserDefaults.standard.string(forKey: "jeilTest") { openIncoming(URL(fileURLWithPath: path)) }
             if let list = UserDefaults.standard.string(forKey: "jeilDemo") { runDemo(list.split(separator: "|").map(String.init)) }
             if let out = UserDefaults.standard.string(forKey: "jeilProbe") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 40) {
                     self.web.evaluateJavaScript("JSON.stringify({errors: window.__jeilErrors, text: document.body.innerText.slice(0, 1500), wasm: typeof WebAssembly})") { r, e in
-                        try? ((r as? String) ?? String(describing: e)).write(toFile: out, atomically: true, encoding: .utf8)
+                        let ads = AdMob.events.joined(separator: "\n")
+                        try? (((r as? String) ?? String(describing: e)) + "\n---ads---\n" + ads).write(toFile: out, atomically: true, encoding: .utf8)
                     }
                 }
             }
@@ -272,6 +273,8 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
 // 애드몹 전면 광고 (안드로이드 앱과 같은 방식): 동의(UMP) → 시작할 때 1번 → 사용 중 30분마다 1번.
 // 발표 중·다른 화면(파일 선택·공유)이 떠 있을 때는 미룹니다. 불러오기 실패 시 30초부터 최대 10분까지 늘려 가며 다시 시도.
 final class AdMob: NSObject, FullScreenContentDelegate {
+    static var events: [String] = []
+    static func log(_ m: String) { NSLog("JeilAds \(m)"); events.append("\(Int(Date().timeIntervalSince1970) % 1000) \(m)") }
     static let unitID = "ca-app-pub-1508731247740154/4852885625"
     static let interval: TimeInterval = 30 * 60
     weak var host: WebController?
@@ -286,10 +289,13 @@ final class AdMob: NSObject, FullScreenContentDelegate {
         guard !started else { return }
         started = true; host = vc
         let params = RequestParameters()
-        ConsentInformation.shared.requestConsentInfoUpdate(with: params) { [weak self] _ in
+        AdMob.log("consent request")
+        ConsentInformation.shared.requestConsentInfoUpdate(with: params) { [weak self] err in
+            AdMob.log("consent info: \(err?.localizedDescription ?? "ok") status=\(ConsentInformation.shared.consentStatus.rawValue) can=\(ConsentInformation.shared.canRequestAds)")
             DispatchQueue.main.async {
                 guard let self, let vc = self.host else { return }
-                ConsentForm.loadAndPresentIfRequired(from: vc) { [weak self] _ in
+                ConsentForm.loadAndPresentIfRequired(from: vc) { [weak self] err in
+                    AdMob.log("form: \(err?.localizedDescription ?? "ok")")
                     DispatchQueue.main.async { self?.begin() }
                 }
             }
@@ -299,6 +305,7 @@ final class AdMob: NSObject, FullScreenContentDelegate {
     }
     private var begun = false
     func begin() {
+        AdMob.log("begin can=\(ConsentInformation.shared.canRequestAds) begun=\(begun)")
         guard !begun, ConsentInformation.shared.canRequestAds else { return }
         begun = true; lastShown = Date()   // 시작 광고를 못 띄우면 30분 뒤 첫 광고
         MobileAds.shared.start { [weak self] _ in DispatchQueue.main.async { self?.load() } }
@@ -307,16 +314,18 @@ final class AdMob: NSObject, FullScreenContentDelegate {
     func load() {
         guard !loading, ad == nil else { return }
         loading = true
+        AdMob.log("load")
         InterstitialAd.load(with: AdMob.unitID, request: Request()) { [weak self] ad, err in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.loading = false
                 if let ad {
+                    AdMob.log("loaded")
                     self.ad = ad; ad.fullScreenContentDelegate = self
                     self.loadedAt = Date(); self.retry = 30
                     if self.wantStart && Date().timeIntervalSince(self.lastShown) < 90 { self.tryShow() } else { self.wantStart = false }
                 } else {
-                    NSLog("JeilAds load failed: \(err?.localizedDescription ?? "")")
+                    AdMob.log("load failed: \(err?.localizedDescription ?? "")")
                     let wait = self.retry; self.retry = min(self.retry * 2, 600)
                     DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.load() }
                 }
@@ -333,6 +342,7 @@ final class AdMob: NSObject, FullScreenContentDelegate {
               vc.presentedViewController == nil, vc.view.window != nil else { return }
         vc.web.evaluateJavaScript("document.body.classList.contains('presentation')||document.body.classList.contains('presenter')||!!document.getElementById('pdfShow')") { [weak self] r, _ in
             guard let self, (r as? Bool) != true, self.ad === ad, vc.presentedViewController == nil else { return }
+            AdMob.log("present")
             self.showing = true; self.wantStart = false; self.lastShown = Date()
             ad.present(from: vc)
         }
