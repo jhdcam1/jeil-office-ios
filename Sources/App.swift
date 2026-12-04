@@ -1,6 +1,8 @@
 import UIKit
 import WebKit
 import UniformTypeIdentifiers
+import GoogleMobileAds
+import UserMessagingPlatform
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -60,8 +62,7 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
     var queue: [(String, String, Data)] = []  // 보낼 파일(이름, 형식, 내용)
     var sending = false
     var exportURL: URL?
-    var lastAd = Date()
-    var adTimer: Timer?
+    let admob = AdMob()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -87,15 +88,6 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
             nextFile(){ post({t:'next'}); },
             closeApp(){}
           };
-          const shows = [];
-          window.JeilAds = {
-            state: () => Promise.resolve({free: true}),
-            fetch: p => ask({t:'adFetch', placement: String(p||'periodic')}).catch(() => ({enabled:false})),
-            open: url => { post({t:'openUrl', url: String(url||'')}); return Promise.resolve(true); },
-            exitDone(){},
-            onShow(fn){ shows.push(fn); }
-          };
-          window.__jeilAdShow = p => shows.forEach(f => { try { f(p); } catch(e) {} });
           window.__jeilErrors = [];
           addEventListener('error', e => window.__jeilErrors.push('E ' + (e.message||'') + ' @' + (e.filename||'') + ':' + (e.lineno||'')));
           addEventListener('unhandledrejection', e => window.__jeilErrors.push('R ' + String(e.reason && (e.reason.stack || e.reason.message) || e.reason)));
@@ -173,7 +165,7 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
                     }
                 }
             }
-            if !UserDefaults.standard.bool(forKey: "jeilNoAds") { startAds() }
+            if !UserDefaults.standard.bool(forKey: "jeilNoAds") { admob.start(from: self) }
         case "next":
             sending = false; pump()
         case "open":
@@ -227,39 +219,22 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
     // MARK: 데모(심사용 화면 녹화: 실행 인자 -jeilDemo "파일1|파일2|...")
     func runDemo(_ paths: [String]) {
         var t = 4.0
-        for k in 1...12 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 6.5) { self.web.evaluateJavaScript("document.querySelector('.ad-close:not([disabled])')?.click()") } }
         for p in paths {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.openIncoming(URL(fileURLWithPath: p)) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + t + 5) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 7) {
                 self.web.evaluateJavaScript("(()=>{const e=[...document.querySelectorAll('*')].find(x=>x.scrollHeight>x.clientHeight+200&&getComputedStyle(x).overflowY!='visible');if(e)e.scrollBy({top:420,behavior:'smooth'})})()")
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + t + 9) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 13) {
                 self.web.evaluateJavaScript("document.querySelector('[data-action=\"home\"]')?.click()")
             }
-            t += 11.5
+            t += 16
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.handle(["t": "open"]) }
         DispatchQueue.main.asyncAfter(deadline: .now() + t + 5) { self.presentedViewController?.dismiss(animated: true) }
     }
 
-    // MARK: 광고 (제일영상비전 광고 서버, 시작 + 30분마다)
-    func startAds() {
-        guard adTimer == nil else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.showAd("start") }
-        adTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
-            guard UIApplication.shared.applicationState == .active, Date().timeIntervalSince(self.lastAd) >= 30 * 60 else { return }
-            self.showAd("periodic")
-        }
-    }
-    func showAd(_ p: String) {
-        lastAd = Date()
-        web.evaluateJavaScript("window.__jeilAdShow && window.__jeilAdShow('\(p)')")
-    }
     func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
-        guard let m = message.body as? [String: Any], (m["t"] as? String) == "adFetch" else { replyHandler(["enabled": false], nil); return }
-        let placement = (m["placement"] as? String) ?? "periodic"
-        lastAd = Date()
-        Ads.fetch(placement: placement) { r in DispatchQueue.main.async { replyHandler(r, nil) } }
+        replyHandler(nil, nil)
     }
 
     // MARK: 주소 이동
@@ -294,32 +269,78 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
     }
 }
 
-// 광고 목록: https://ads.jmv1.app/api/ads — 무작위 1개(바로 앞 광고 제외). 못 받으면 내장 광고.
-enum Ads {
-    static var last = ""
-    static func house() -> [String: Any] {
-        let img = Bundle.main.url(forResource: "house_ad", withExtension: "jpg").flatMap { try? Data(contentsOf: $0) }
-        return ["enabled": true, "ad": ["id": "house", "alt": "제일영상비전 — 스포츠·행사 중계 / 유튜브 생중계", "link": "https://www.jmv.kr/", "wait": 5,
-                "image": "data:image/jpeg;base64," + (img?.base64EncodedString() ?? "")]]
+// 애드몹 전면 광고 (안드로이드 앱과 같은 방식): 동의(UMP) → 시작할 때 1번 → 사용 중 30분마다 1번.
+// 발표 중·다른 화면(파일 선택·공유)이 떠 있을 때는 미룹니다. 불러오기 실패 시 30초부터 최대 10분까지 늘려 가며 다시 시도.
+final class AdMob: NSObject, FullScreenContentDelegate {
+    static let unitID = "ca-app-pub-1508731247740154/4852885625"
+    static let interval: TimeInterval = 30 * 60
+    weak var host: WebController?
+    var ad: InterstitialAd?
+    var loadedAt = Date.distantPast
+    var lastShown = Date.distantPast
+    var loading = false, started = false, showing = false, wantStart = true
+    var retry: TimeInterval = 30
+    var timer: Timer?
+
+    func start(from vc: WebController) {
+        guard !started else { return }
+        started = true; host = vc
+        let params = RequestParameters()
+        ConsentInformation.shared.requestConsentInfoUpdate(with: params) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, let vc = self.host else { return }
+                ConsentForm.loadAndPresentIfRequired(from: vc) { [weak self] _ in
+                    DispatchQueue.main.async { self?.begin() }
+                }
+            }
+        }
+        // 동의 정보를 못 받아도(인터넷 없음 등) 이전 동의가 있으면 광고 가능
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.begin() }
     }
-    static func fetch(placement: String, done: @escaping ([String: Any]) -> Void) {
-        var req = URLRequest(url: URL(string: "https://ads.jmv1.app/api/ads?app=office&placement=\(placement)&platform=ios")!)
-        req.timeoutInterval = 12
-        URLSession.shared.dataTask(with: req) { data, _, _ in
-            guard let data, let feed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { done(house()); return }
-            if (feed["enabled"] as? Bool) == false { done(["enabled": false]); return }
-            var ads = (feed["ads"] as? [[String: Any]] ?? []).filter { (($0["image"] as? String) ?? "").hasPrefix("https://ads.jmv1.app/") }
-            if ads.count > 1 { ads.removeAll { ($0["id"] as? CustomStringConvertible)?.description == last } }
-            guard let pick = ads.randomElement(), let s = pick["image"] as? String, let iu = URL(string: s) else { done(house()); return }
-            last = (pick["id"] as? CustomStringConvertible)?.description ?? ""
-            URLSession.shared.dataTask(with: iu) { img, resp, _ in
-                guard let img, img.count > 100 else { done(house()); return }
-                let mime = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "image/jpeg"
-                let target = (pick["target"] as? String) ?? ""
-                let secs = (pick["seconds"] as? NSNumber)?.intValue ?? 5
-                done(["enabled": true, "ad": ["id": last, "alt": (pick["alt"] as? String) ?? "", "link": target.hasPrefix("https://") ? target : "",
-                      "wait": max(0, min(30, secs)), "image": "data:\(mime);base64," + img.base64EncodedString()]])
-            }.resume()
-        }.resume()
+    private var begun = false
+    func begin() {
+        guard !begun, ConsentInformation.shared.canRequestAds else { return }
+        begun = true; lastShown = Date()   // 시작 광고를 못 띄우면 30분 뒤 첫 광고
+        MobileAds.shared.start { [weak self] _ in DispatchQueue.main.async { self?.load() } }
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.tick() }
+    }
+    func load() {
+        guard !loading, ad == nil else { return }
+        loading = true
+        InterstitialAd.load(with: AdMob.unitID, request: Request()) { [weak self] ad, err in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loading = false
+                if let ad {
+                    self.ad = ad; ad.fullScreenContentDelegate = self
+                    self.loadedAt = Date(); self.retry = 30
+                    if self.wantStart && Date().timeIntervalSince(self.lastShown) < 90 { self.tryShow() } else { self.wantStart = false }
+                } else {
+                    NSLog("JeilAds load failed: \(err?.localizedDescription ?? "")")
+                    let wait = self.retry; self.retry = min(self.retry * 2, 600)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.load() }
+                }
+            }
+        }
+    }
+    func tick() {
+        if let _ = ad, Date().timeIntervalSince(loadedAt) > 55 * 60 { ad = nil; load(); return }
+        if ad == nil { load(); return }
+        if Date().timeIntervalSince(lastShown) >= AdMob.interval { tryShow() }
+    }
+    func tryShow() {
+        guard let vc = host, let ad, !showing, UIApplication.shared.applicationState == .active,
+              vc.presentedViewController == nil, vc.view.window != nil else { return }
+        vc.web.evaluateJavaScript("document.body.classList.contains('presentation')||document.body.classList.contains('presenter')||!!document.getElementById('pdfShow')") { [weak self] r, _ in
+            guard let self, (r as? Bool) != true, self.ad === ad, vc.presentedViewController == nil else { return }
+            self.showing = true; self.wantStart = false; self.lastShown = Date()
+            ad.present(from: vc)
+        }
+    }
+    func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
+        showing = false; self.ad = nil; lastShown = Date(); load()
+    }
+    func ad(_ ad: FullScreenPresentingAd, didFailToPresentFullScreenContentWithError error: Error) {
+        showing = false; self.ad = nil; load()
     }
 }

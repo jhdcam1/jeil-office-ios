@@ -24,8 +24,8 @@ jobs:
           LIST="$D/sample.hwp|$D/sample.docx|$D/sample.xlsx|$D/sample.pptx|$D/sample.pdf"
           xcrun simctl io $UDID recordVideo --codec h264 --force raw.mp4 & REC=$!
           sleep 3
-          xcrun simctl launch $UDID kr.jmv.office -AppleLanguages "(en)" -jeilDemo "$LIST" >/dev/null
-          sleep 75
+          xcrun simctl launch $UDID kr.jmv.office -AppleLanguages "(en)" -jeilNoAds YES -jeilDemo "$LIST" >/dev/null
+          sleep 100
           kill -INT $REC; wait $REC || true
           ffmpeg -y -loglevel error -i raw.mp4 -vf "scale=720:-2" -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -movflags +faststart review.mp4
           ls -la raw.mp4 review.mp4
