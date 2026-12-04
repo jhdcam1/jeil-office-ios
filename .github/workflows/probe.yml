@@ -1,0 +1,30 @@
+name: Probe (simulator)
+on: { workflow_dispatch: {} }
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: X=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); sudo xcode-select -s "$X"
+      - name: Build
+        run: |
+          brew install xcodegen >/dev/null && xcodegen generate
+          xcodebuild -project JeilOffice.xcodeproj -scheme JeilOffice -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || (grep -E "error:" build.log | sort -u | head -40; exit 1)
+      - name: Probe
+        run: |
+          DT=$(xcrun simctl list devicetypes | grep -i "iPhone 16 Pro Max" | head -1 | sed -E 's/.*\((com[^)]*)\).*/\1/')
+          RT=$(xcrun simctl list runtimes | grep iOS | tail -1 | sed -E 's/.* - (com[^ ]*).*/\1/')
+          UDID=$(xcrun simctl create p "$DT" "$RT"); xcrun simctl boot $UDID; sleep 25
+          xcrun simctl install $UDID dd/Build/Products/Debug-iphonesimulator/JeilOffice.app
+          mkdir -p out
+          for F in sample.hwp sample.docx; do
+            xcrun simctl launch --terminate-running-process $UDID kr.jmv.office -AppleLanguages "(en)" -jeilNoAds YES -jeilTest "$PWD/testdocs/review/$F" -jeilProbe "$PWD/out/$F.json" >/dev/null
+            sleep 32
+            xcrun simctl io $UDID screenshot out/$F.png
+          done
+          ls -la out; cat out/*.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: probe, path: "out/*" }

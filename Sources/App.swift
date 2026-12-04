@@ -96,6 +96,12 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
             onShow(fn){ shows.push(fn); }
           };
           window.__jeilAdShow = p => shows.forEach(f => { try { f(p); } catch(e) {} });
+          window.__jeilErrors = [];
+          addEventListener('error', e => window.__jeilErrors.push('E ' + (e.message||'') + ' @' + (e.filename||'') + ':' + (e.lineno||'')));
+          addEventListener('unhandledrejection', e => window.__jeilErrors.push('R ' + String(e.reason && (e.reason.stack || e.reason.message) || e.reason)));
+          const ce = console.error.bind(console), cw = console.warn.bind(console);
+          console.error = (...a) => { window.__jeilErrors.push('C ' + a.map(String).join(' ')); ce(...a); };
+          console.warn = (...a) => { window.__jeilErrors.push('W ' + a.map(String).join(' ')); cw(...a); };
         })();
         """
         uc.addUserScript(WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -160,6 +166,13 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
             let p = pending; pending = []; p.forEach(openIncoming)
             if let path = UserDefaults.standard.string(forKey: "jeilTest") { openIncoming(URL(fileURLWithPath: path)) }
             if let list = UserDefaults.standard.string(forKey: "jeilDemo") { runDemo(list.split(separator: "|").map(String.init)) }
+            if let out = UserDefaults.standard.string(forKey: "jeilProbe") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+                    self.web.evaluateJavaScript("JSON.stringify({errors: window.__jeilErrors, text: document.body.innerText.slice(0, 1500), wasm: typeof WebAssembly})") { r, e in
+                        try? ((r as? String) ?? String(describing: e)).write(toFile: out, atomically: true, encoding: .utf8)
+                    }
+                }
+            }
             if !UserDefaults.standard.bool(forKey: "jeilNoAds") { startAds() }
         case "next":
             sending = false; pump()
@@ -214,6 +227,7 @@ final class WebController: UIViewController, WKScriptMessageHandler, WKScriptMes
     // MARK: 데모(심사용 화면 녹화: 실행 인자 -jeilDemo "파일1|파일2|...")
     func runDemo(_ paths: [String]) {
         var t = 4.0
+        for k in 1...12 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 6.5) { self.web.evaluateJavaScript("document.querySelector('.ad-close:not([disabled])')?.click()") } }
         for p in paths {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.openIncoming(URL(fileURLWithPath: p)) }
             DispatchQueue.main.asyncAfter(deadline: .now() + t + 5) {
