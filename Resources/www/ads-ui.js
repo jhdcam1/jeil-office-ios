@@ -4,7 +4,7 @@ import {toast} from './pc-ui.js';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const ads = () => window.JeilAds;
 export const HOMEPAGE = 'https://www.jmv.kr';
-export const EMAIL = 'support@jmv1.app';
+export const EMAIL = 'support@jmv.kr';
 
 function layer(className, html) {
   const d = document.createElement('dialog');
